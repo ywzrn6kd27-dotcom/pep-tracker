@@ -2,15 +2,17 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Activity, CalendarDays, ChartNoAxesCombined, ClipboardList, Database, Download, FileUp,
   FlaskConical, LayoutDashboard, Moon, Package, Plus, Search, Settings, Sun, Syringe,
-  Trash2, Upload, X, Pencil, AlertTriangle, CheckCircle2, ChevronDown, RotateCcw
+  Trash2, Upload, X, Calculator, Pencil, AlertTriangle, CheckCircle2, ChevronDown, RotateCcw
 } from 'lucide-react';
-import { Area, AreaChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
+import LevelChart from './components/LevelChart.jsx';
+import CalculatorPage from './components/Calculator.jsx';
+import { addDays, daysBetween, resolveRange, today } from './calculations/dates.js';
+import { colorFor, hasHalfLife, isInUse, listCompounds, matchName } from './calculations/compounds.js';
 import { calculateAllLevels, calculateLevel } from './calculations/decayModels.js';
 import { calculateConcentration, calculateDiluentVolume } from './calculations/concentration.js';
 import { downloadText, exportJson, loadState, saveState } from './services/storage.js';
 import { readImportFile, toCsv } from './services/importExport.js';
 
-const today = () => new Date().toISOString().slice(0,10);
 const uid = () => crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`;
 const fmt = d => d ? new Date(`${d}T12:00:00`).toLocaleDateString(undefined,{month:'short',day:'numeric',year:'numeric'}) : '—';
 const num = (v, digits=2) => Number.isFinite(Number(v)) ? Number(v).toLocaleString(undefined,{maximumFractionDigits:digits}) : '—';
@@ -46,26 +48,11 @@ export default function App() {
   useEffect(()=>{ if(!notice) return; const t=setTimeout(()=>setNotice(''),4200); return ()=>clearTimeout(t); },[notice]);
   const update = fn => setState(s=>fn(structuredClone(s)));
   const injections = state.injections;
-  const compounds = [...new Set(['Reta','Tirz',...injections.map(i=>i.compound),...state.supplies.map(i=>i.compound)])];
-  const levels = calculateAllLevels(injections, selectedDate, state.settings.formulas);
-  const chartData = useMemo(()=>{
-    const dates = new Set([today(),selectedDate,...injections.map(i=>i.date)]);
-    const sorted=[...dates].filter(Boolean).sort();
-    if(sorted.length<2) return sorted.map(date=>({date,label:fmt(date),...calculateAllLevels(injections,date,state.settings.formulas)}));
-    const start=new Date(`${sorted[0]}T12:00:00`), end=new Date(`${sorted[sorted.length-1]}T12:00:00`);
-    const days=Math.min(180,Math.max(1,Math.ceil((end-start)/86400000)));
-    const all=[];
-    for(let i=0;i<=days;i++){
-      const d=new Date(start); d.setDate(d.getDate()+i); const date=d.toISOString().slice(0,10);
-      all.push({date,label:fmt(date),...calculateAllLevels(injections,date,state.settings.formulas)});
-    }
-    return all;
-  },[injections,selectedDate,state.settings.formulas]);
+  const compounds = listCompounds(state);
   const lastFor = c => injections.filter(i=>i.compound===c && i.date).sort((a,b)=>b.date.localeCompare(a.date))[0];
   const nextFor = c => {
     const last=lastFor(c); if(!last) return null;
-    const d=new Date(`${last.date}T12:00:00`); d.setDate(d.getDate()+Number(state.settings.intervals[c] ?? 7));
-    return d.toISOString().slice(0,10);
+    return addDays(last.date, Number(state.settings.intervals[c] ?? 7));
   };
   const filtered = injections.filter(i=>(compoundFilter==='All'||i.compound===compoundFilter) && `${i.date} ${i.compound} ${i.doseMg} ${i.units} ${i.notes||''}`.toLowerCase().includes(search.toLowerCase())).sort((a,b)=>b.date.localeCompare(a.date));
   const addInjection = (record, source='form') => {
@@ -133,8 +120,9 @@ export default function App() {
     let added=0,dupes=0;
     update(s=>{
       valid.forEach(r=>{
-        if(s.injections.some(i=>i.date===r.date&&i.compound===r.compound&&Number(i.doseMg)===Number(r.doseMg))){dupes++;return;}
-        s.injections.push({id:uid(),date:r.date,compound:r.compound,doseMg:Number(r.doseMg),units:r.units===''?'':Number(r.units),notes:'Imported history'});added++;
+        const compound=matchName(listCompounds(s),r.compound);
+        if(s.injections.some(i=>i.date===r.date&&i.compound===compound&&Number(i.doseMg)===Number(r.doseMg))){dupes++;return;}
+        s.injections.push({id:uid(),date:r.date,compound,doseMg:Number(r.doseMg),units:r.units===''?'':Number(r.units),notes:'Imported history'});added++;
       });
       s.ledger.push({id:uid(),date:today(),kind:'import',description:`Imported ${added} history records from ${importName}; skipped ${skipped}, duplicates ${dupes}`,amountMg:0});
       return s;
@@ -156,6 +144,7 @@ export default function App() {
     {id:'new',label:'New Injection',icon:Syringe},
     {id:'supply',label:'Supply',icon:Package},
     {id:'vials',label:'Prepared Vials',icon:FlaskConical},
+    {id:'calc',label:'Calculator',icon:Calculator},
     {id:'settings',label:'Settings & Backup',icon:Settings}
   ];
 
@@ -169,11 +158,12 @@ export default function App() {
     <main className="main">
       <header className="topbar"><div><div className="eyebrow">PEP TRACKER / {nav.find(n=>n.id===tab)?.label.toUpperCase()}</div><h1>{nav.find(n=>n.id===tab)?.label}</h1></div><div className="top-actions"><span className="today-label"><CalendarDays size={15}/>{fmt(today())}</span><button className="theme-toggle" onClick={()=>update(s=>{s.settings.theme=s.settings.theme==='dark'?'light':'dark';return s;})} aria-label="Toggle theme">{state.settings.theme==='dark'?<Sun size={18}/>:<Moon size={18}/>}</button><button className="primary-button" onClick={()=>openInjection()}><Plus size={17}/> Add injection</button></div></header>
       {notice&&<div className="toast" role="status"><CheckCircle2 size={17}/>{notice}<button onClick={()=>setNotice('')} aria-label="Dismiss"><X size={15}/></button></div>}
-      {tab==='review'&&<ReviewPage {...{state,levels,chartData,selectedDate,setSelectedDate,lastFor,nextFor,openInjection,setShowFormulaDetails,showFormulaDetails,setTab}}/>}
+      {tab==='review'&&<ReviewPage {...{state,compounds,selectedDate,setSelectedDate,lastFor,nextFor,openInjection,setShowFormulaDetails,showFormulaDetails,setTab}}/>}
       {tab==='history'&&<HistoryPage {...{filtered,search,setSearch,compoundFilter,setCompoundFilter,compounds,openInjection,deleteInjection,importRef,importFile,downloadText,injections}}/>}
       {tab==='new'&&<NewInjectionPage {...{compounds,addInjection}}/>}
       {tab==='supply'&&<SupplyPage {...{state,setModal,update,setNotice}}/>}
       {tab==='vials'&&<VialsPage {...{state,setModal,update,setNotice,openInjection}}/>}
+      {tab==='calc'&&<CalculatorPage vials={state.preparedVials}/>}
       {tab==='settings'&&<SettingsPage {...{state,setState,setNotice,exportJson,restoreBackup,importRef,update}}/>}
       <footer className="app-footer"><span>Pep Tracker <b>v1.0</b></span><span>Modeled estimates only · Not laboratory results or medical advice</span></footer>
     </main>
@@ -184,25 +174,47 @@ export default function App() {
   </div>;
 }
 
-function ReviewPage({state,levels,chartData,selectedDate,setSelectedDate,lastFor,nextFor,openInjection,setShowFormulaDetails,showFormulaDetails,setTab}) {
+function ReviewPage({state,compounds,selectedDate,setSelectedDate,lastFor,nextFor,openInjection,setShowFormulaDetails,showFormulaDetails,setTab}) {
+  const [preset,setPreset]=useState('all');
+  const [custom,setCustom]=useState({from:'',to:''});
+  const {injections,settings}=state;
   const maxDate=today();
+  const firstDate=injections.map(i=>i.date).filter(Boolean).sort()[0];
+  const {from,to}=resolveRange(preset,custom,firstDate,maxDate);
+  const used=compounds.filter(c=>injections.some(i=>i.compound===c));
+  const plotted=used.filter(c=>hasHalfLife(settings,c));
+  const missing=used.filter(c=>!hasHalfLife(settings,c));
+  const cards=used.length?used:['Reta','Tirz'];
+  const series=plotted.map(name=>({name,color:colorFor(compounds,name)}));
+  const chartData=useMemo(()=>Array.from({length:daysBetween(from,to)+1},(_,i)=>{
+    const date=addDays(from,i);
+    return {date,...calculateAllLevels(injections,date,settings.formulas)};
+  }),[injections,settings.formulas,from,to]);
+  const shownDate=selectedDate<from?from:selectedDate>to?to:selectedDate;
+  const level=c=>hasHalfLife(settings,c)?num(calculateLevel(injections,c,shownDate,settings.formulas),3):'—';
+  const chooseRange=value=>{
+    if(value==='custom') setCustom({from,to});
+    setPreset(value);
+    if(value!=='custom') setSelectedDate(maxDate);
+  };
   return <div className="page-content">
     <div className="welcome-row"><div><h2>Overview</h2><p>Your recorded history and calculated estimates at a glance.</p></div><button className="secondary-button" onClick={()=>setTab('history')}><ClipboardList size={16}/> View history</button></div>
-    <div className="stats-grid">
-      {['Reta','Tirz'].map((c,i)=><Stat key={c} label={`${c} modeled level`} value={num(levels[c],3)} sub={`Half-life parameter: ${state.settings.formulas[c]?.halfLifeDays??(i?5:6)} days`} icon={Activity} accent={i?'purple':'blue'}/>)}
-      {['Reta','Tirz'].map((c,i)=><Stat key={`${c}-next`} label={`${c} next expected date`} value={fmt(nextFor(c))} sub={lastFor(c)?`Last record: ${fmt(lastFor(c).date)}`:'No injection recorded'} icon={CalendarDays} accent={i?'green':'amber'}/>)}
-    </div>
     <section className="panel chart-panel">
-      <div className="panel-heading"><div><h2>Modeled levels over time</h2><p>Daily estimates using your configured decay parameters.</p></div><button className="text-button" onClick={()=>setShowFormulaDetails(v=>!v)}>{showFormulaDetails?'Hide':'View'} calculation details <ChevronDown size={15}/></button></div>
-      {showFormulaDetails&&<div className="formula-note"><strong>Daily decay sum</strong><code>Σ dose × 2<sup>(−whole days elapsed ÷ half-life days)</sup></code><span>Reta defaults to 6 days; Tirz defaults to 5 days. These are simplified modeled estimates, not measured concentrations or clinical predictions.</span></div>}
-      <div className="chart-legend"><span><i className="dot blue"></i>Reta</span><span><i className="dot purple"></i>Tirz</span><span className="chart-unit">Dose-equivalent estimate · mg-like units</span></div>
-      <div className="chart-wrap">{chartData.length>0?<ResponsiveContainer width="100%" height="100%"><AreaChart data={chartData} margin={{top:10,right:8,left:0,bottom:0}}><defs><linearGradient id="retaFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#64a8ff" stopOpacity={.24}/><stop offset="100%" stopColor="#64a8ff" stopOpacity={0}/></linearGradient><linearGradient id="tirzFill" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stopColor="#a78bfa" stopOpacity={.18}/><stop offset="100%" stopColor="#a78bfa" stopOpacity={0}/></linearGradient></defs><CartesianGrid strokeDasharray="3 4" vertical={false} stroke="var(--grid)"/><XAxis dataKey="label" tick={{fill:'var(--muted)',fontSize:11}} axisLine={false} tickLine={false} minTickGap={34}/><YAxis tick={{fill:'var(--muted)',fontSize:11}} axisLine={false} tickLine={false} width={38}/><Tooltip contentStyle={{background:'var(--panel)',border:'1px solid var(--border)',borderRadius:10,color:'var(--text)'}} labelStyle={{color:'var(--muted)'}} formatter={(v,n)=>[num(v,3),n]}/><Area type="monotone" dataKey="Reta" stroke="#64a8ff" fill="url(#retaFill)" strokeWidth={2} dot={false}/><Area type="monotone" dataKey="Tirz" stroke="#a78bfa" fill="url(#tirzFill)" strokeWidth={2} dot={false}/></AreaChart></ResponsiveContainer>:<Empty title="No history yet" text="Add or import injections to populate the chart."/>}</div>
-      <div className="date-control"><div className="date-control-title"><div><strong>Review a specific day</strong><small>Move the slider or choose a date.</small></div><Field label="Selected date"><input type="date" value={selectedDate} max={maxDate} onChange={e=>setSelectedDate(e.target.value)}/></Field></div><input aria-label="Select day" type="range" min="0" max={Math.max(0,Math.min(365,Math.round((new Date(`${maxDate}T12:00:00`)-new Date(`${(chartData[0]?.date||maxDate)}T12:00:00`))/86400000)))} value={Math.max(0,Math.round((new Date(`${selectedDate}T12:00:00`)-new Date(`${chartData[0]?.date||selectedDate}T12:00:00`))/86400000))} onChange={e=>{const d=new Date(`${chartData[0]?.date||selectedDate}T12:00:00`);d.setDate(d.getDate()+Number(e.target.value));setSelectedDate(d.toISOString().slice(0,10));}}/><div className="slider-labels"><span>{fmt(chartData[0]?.date||selectedDate)}</span><span>{fmt(maxDate)}</span></div></div>
+      <div className="panel-heading"><div><h2>Modeled levels over time</h2><p>{fmt(from)} to {fmt(to)}</p></div><button className="text-button" onClick={()=>setShowFormulaDetails(v=>!v)}>{showFormulaDetails?'Hide':'View'} details <ChevronDown size={15}/></button></div>
+      {showFormulaDetails&&<div className="formula-note"><strong>Daily decay sum</strong><code>Σ dose × 2<sup>(−whole days elapsed ÷ half-life days)</sup></code><span>Half-life values come from Settings. These are simplified modeled estimates, not measured concentrations or clinical predictions.</span></div>}
+      <div className="range-tabs" role="group" aria-label="Chart date range">{[['30','1M'],['90','3M'],['180','6M'],['365','1Y'],['all','All'],['custom','Custom']].map(([value,label])=><button key={value} className={preset===value?'active':''} aria-pressed={preset===value} onClick={()=>chooseRange(value)}>{label}</button>)}</div>
+      {preset==='custom'&&<div className="range-inputs"><Field label="From"><input type="date" value={custom.from} max={maxDate} onChange={e=>setCustom(c=>({...c,from:e.target.value}))}/></Field><Field label="To"><input type="date" value={custom.to} max={maxDate} onChange={e=>setCustom(c=>({...c,to:e.target.value}))}/></Field></div>}
+      {series.length?<>
+        <div className="chart-readout"><span>{fmt(shownDate)}</span>{series.map(s=><span key={s.name}><i className="dot" style={{background:s.color}}></i>{s.name} <b>{level(s.name)}</b></span>)}</div>
+        <LevelChart data={chartData} series={series} selectedDate={shownDate} onSelect={setSelectedDate}/>
+      </>:<Empty title="Nothing to chart yet" text="Add or import injections to populate the chart."/>}
+      {missing.length>0&&<p className="disclaimer"><AlertTriangle size={15}/> Not charted: {missing.join(', ')}. Add a half-life in Settings.</p>}
+      <div className="date-control"><div className="date-control-title"><div><strong>Review a specific day</strong><small>Tap the chart, move the slider or choose a date.</small></div><Field label="Selected date"><input type="date" value={shownDate} max={maxDate} onChange={e=>{const d=e.target.value;if(!d)return;if(d<from||d>to){setCustom({from:d<from?d:from,to:d>to?d:to});setPreset('custom');}setSelectedDate(d);}}/></Field></div><input aria-label="Select day" type="range" min="0" max={daysBetween(from,to)} value={daysBetween(from,shownDate)} onChange={e=>setSelectedDate(addDays(from,Number(e.target.value)))}/><div className="slider-labels"><span>{fmt(from)}</span><span>{fmt(to)}</span></div></div>
     </section>
-    <div className="bottom-grid">
-      <section className="panel selected-day"><div className="panel-heading"><div><h2>Selected-day summary</h2><p>{fmt(selectedDate)}</p></div><span className="badge">Calculated</span></div><div className="level-list">{['Reta','Tirz'].map(c=><div className="level-row" key={c}><div className={`compound-mark ${c.toLowerCase()}`}>{c.slice(0,1)}</div><div className="level-name"><strong>{c}</strong><small>Modeled level</small></div><strong className="level-value">{num(calculateLevel(state.injections,c,selectedDate,state.settings.formulas),3)}</strong></div>)}</div><p className="disclaimer"><AlertTriangle size={15}/> Estimates use recorded entries on or before the selected date.</p></section>
-      <section className="panel quick-panel"><div className="panel-heading"><div><h2>Quick entry</h2><p>Record an injection without leaving the dashboard.</p></div><span className="panel-icon"><Syringe size={18}/></span></div><button className="quick-add" onClick={()=>openInjection()}><span><Plus size={20}/></span><div><strong>Add an injection</strong><small>Date can be set to today or a past date</small></div><span className="quick-arrow">→</span></button><div className="quick-links"><button onClick={()=>setTab('supply')}><Package size={15}/> Manage supply</button><button onClick={()=>setTab('vials')}><FlaskConical size={15}/> Prepared vials</button></div></section>
+    <div className="stats-grid compound-stats">
+      {cards.map(c=><div className="stat-card" key={c} style={{'--accent':colorFor(compounds,c)}}><div className="stat-top"><span>{c} modeled level</span></div><strong>{level(c)}</strong><small>Next expected: {fmt(nextFor(c))}<br/>{lastFor(c)?`Last record: ${fmt(lastFor(c).date)}`:'No injection recorded'}</small></div>)}
     </div>
+    <section className="panel quick-panel"><div className="panel-heading"><div><h2>Quick entry</h2><p>Record an injection without leaving the dashboard.</p></div><span className="panel-icon"><Syringe size={18}/></span></div><button className="quick-add" onClick={()=>openInjection()}><span><Plus size={20}/></span><div><strong>Add an injection</strong><small>Date can be set to today or a past date</small></div><span className="quick-arrow">→</span></button><div className="quick-links"><button onClick={()=>setTab('supply')}><Package size={15}/> Manage supply</button><button onClick={()=>setTab('vials')}><FlaskConical size={15}/> Prepared vials</button><button onClick={()=>setTab('calc')}><Calculator size={15}/> Calculator</button></div></section>
   </div>;
 }
 function Empty({title,text}) { return <div className="empty"><div className="empty-icon"><Database size={22}/></div><strong>{title}</strong><span>{text}</span></div>; }
@@ -210,7 +222,7 @@ function Empty({title,text}) { return <div className="empty"><div className="emp
 function HistoryPage({filtered,search,setSearch,compoundFilter,setCompoundFilter,compounds,openInjection,deleteInjection,importRef,importFile,downloadText,injections}) {
   return <div className="page-content"><div className="welcome-row"><div><h2>Injection history</h2><p>Review and manage recorded entries. Imports never silently adjust current inventory.</p></div><div className="button-row"><button className="secondary-button" onClick={()=>downloadText(toCsv(injections),'pep-tracker-injections.csv')}><Download size={16}/> Export CSV</button><button className="secondary-button" onClick={()=>importRef.current?.click()}><FileUp size={16}/> Import history</button><input ref={importRef} type="file" accept=".csv,.xlsx,.xls" hidden onChange={e=>importFile(e.target.files?.[0])}/><button className="primary-button" onClick={()=>openInjection()}><Plus size={16}/> Add entry</button></div></div>
     <section className="panel table-panel"><div className="table-toolbar"><div className="search-box"><Search size={16}/><input placeholder="Search history..." value={search} onChange={e=>setSearch(e.target.value)}/></div><select value={compoundFilter} onChange={e=>setCompoundFilter(e.target.value)} aria-label="Filter compound"><option>All</option>{compounds.map(c=><option key={c}>{c}</option>)}</select><span className="record-count">{filtered.length} records</span></div>
-    {filtered.length?<div className="table-scroll"><table><thead><tr><th>Date</th><th>Compound</th><th>Dose (mg)</th><th>Units</th><th>Notes / source</th><th>Actions</th></tr></thead><tbody>{filtered.map(i=><tr key={i.id}><td>{fmt(i.date)}</td><td><span className={`compound-chip ${i.compound.toLowerCase()}`}>{i.compound}</span></td><td>{num(i.doseMg,3)}</td><td>{i.units===''?'—':num(i.units,3)}</td><td className="muted-cell">{i.notes||'—'}</td><td><div className="row-actions"><IconButton title="Edit injection" onClick={()=>openInjection(i)}><Pencil size={15}/></IconButton><IconButton title="Delete injection" danger onClick={()=>deleteInjection(i.id)}><Trash2 size={15}/></IconButton></div></td></tr>)}</tbody></table></div>:<Empty title="No matching records" text="Add an injection or import your spreadsheet history."/>}
+    {filtered.length?<div className="table-scroll"><table><thead><tr><th>Date</th><th>Compound</th><th>Dose (mg)</th><th>Units</th><th>Notes / source</th><th>Actions</th></tr></thead><tbody>{filtered.map(i=><tr key={i.id}><td>{fmt(i.date)}</td><td><span className="compound-chip" style={{color:colorFor(compounds,i.compound),background:colorFor(compounds,i.compound)+'22'}}>{i.compound}</span></td><td>{num(i.doseMg,3)}</td><td>{i.units===''?'—':num(i.units,3)}</td><td className="muted-cell">{i.notes||'—'}</td><td><div className="row-actions"><IconButton title="Edit injection" onClick={()=>openInjection(i)}><Pencil size={15}/></IconButton><IconButton title="Delete injection" danger onClick={()=>deleteInjection(i.id)}><Trash2 size={15}/></IconButton></div></td></tr>)}</tbody></table></div>:<Empty title="No matching records" text="Add an injection or import your spreadsheet history."/>}
     </section><div className="inline-note"><AlertTriangle size={16}/> Calculated estimates are based on the entered history. Imported records are not linked to prepared vials unless assigned separately.</div></div>;
 }
 function NewInjectionPage({compounds,addInjection}) {
@@ -283,11 +295,25 @@ function SettingsPage({state,setState,setNotice,exportJson,restoreBackup,update}
   const [form,setForm]=useState(()=>JSON.parse(JSON.stringify(state.settings)));
   useEffect(()=>setForm(JSON.parse(JSON.stringify(state.settings))),[state.settings]);
   const setFormula=(c,v)=>setForm(f=>({...f,formulas:{...f.formulas,[c]:{halfLifeDays:v}}}));
+  const [newCompound,setNewCompound]=useState({name:'',halfLife:'',interval:'7'});
+  const compounds=listCompounds(state);
+  const addCompound=()=>{
+    const name=newCompound.name.trim();
+    if(!name){setNotice('Enter a compound name.');return;}
+    if(compounds.some(c=>c.toLowerCase()===name.toLowerCase())){setNotice(`${name} is already in your list.`);return;}
+    update(s=>{s.settings={...s.settings,...structuredClone(form)};s.settings.formulas={...s.settings.formulas,[name]:{halfLifeDays:newCompound.halfLife===''?'':Number(newCompound.halfLife)}};s.settings.intervals={...s.settings.intervals,[name]:Number(newCompound.interval)||7};return s;});
+    setNewCompound({name:'',halfLife:'',interval:'7'});setNotice(`${name} added.`);
+  };
+  const removeCompound=name=>{
+    if(!window.confirm(`Remove ${name}?`))return;
+    update(s=>{s.settings={...s.settings,...structuredClone(form)};delete s.settings.formulas[name];delete s.settings.intervals[name];return s;});
+    setNotice(`${name} removed.`);
+  };
   const setInterval=(c,v)=>setForm(f=>({...f,intervals:{...f.intervals,[c]:v}}));
   const setPreset=(i,k,v)=>setForm(f=>({...f,concentrationPresets:f.concentrationPresets.map((p,j)=>j===i?{...p,[k]:v}:p)}));
   return <div className="page-content"><div className="welcome-row"><div><h2>Settings & backups</h2><p>Configure calculations, expected intervals, and protect your local records.</p></div></div>
-    <div className="settings-grid"><section className="panel settings-panel"><div className="panel-heading"><div><h2>Calculation parameters</h2><p>Defaults reproduce your spreadsheet's half-life parameters.</p></div></div><div className="settings-form">{['Reta','Tirz'].map(c=><div className="setting-row" key={c}><div><strong>{c} decay parameter</strong><small>Half-life parameter in whole-day decay formula</small></div><Field label="Days"><input type="number" min="0.1" step="any" value={form.formulas[c]?.halfLifeDays??7} onChange={e=>setFormula(c,Number(e.target.value))}/></Field></div>)}
-    {['Reta','Tirz'].map(c=><div className="setting-row" key={`${c}-interval`}><div><strong>{c} expected interval</strong><small>Calendar interval in days; not medical guidance</small></div><Field label="Days"><input type="number" min="1" step="1" value={form.intervals[c]??7} onChange={e=>setInterval(c,Number(e.target.value))}/></Field></div>)}
+    <div className="settings-grid"><section className="panel settings-panel"><div className="panel-heading"><div><h2>Compounds</h2><p>Half-life drives the chart. Interval sets the next expected date.</p></div></div><div className="settings-form">{compounds.map(c=><div className="compound-row" key={c}><div className="compound-row-title"><strong><i className="dot" style={{background:colorFor(compounds,c)}}></i> {c}</strong>{!isInUse(state,c)&&<IconButton title={`Remove ${c}`} danger onClick={()=>removeCompound(c)}><Trash2 size={15}/></IconButton>}</div><Field label="Half-life (days)"><input type="number" inputMode="decimal" min="0.01" step="any" value={form.formulas[c]?.halfLifeDays??''} onChange={e=>setFormula(c,e.target.value===''?'':Number(e.target.value))}/></Field><Field label="Interval (days)"><input type="number" inputMode="numeric" min="1" step="1" value={form.intervals[c]??7} onChange={e=>setInterval(c,Number(e.target.value))}/></Field></div>)}
+    <div className="compound-row add-compound"><div className="compound-row-title"><strong>Add a compound</strong></div><Field label="Name"><input value={newCompound.name} onChange={e=>setNewCompound(n=>({...n,name:e.target.value}))}/></Field><Field label="Half-life (days)"><input type="number" inputMode="decimal" min="0.01" step="any" value={newCompound.halfLife} onChange={e=>setNewCompound(n=>({...n,halfLife:e.target.value}))}/></Field><Field label="Interval (days)"><input type="number" inputMode="numeric" min="1" step="1" value={newCompound.interval} onChange={e=>setNewCompound(n=>({...n,interval:e.target.value}))}/></Field><button type="button" className="secondary-button" onClick={addCompound}><Plus size={15}/> Add compound</button></div>
     <div className="setting-row"><div><strong>Low-stock threshold</strong><small>Flag source batches at or below this total mg amount</small></div><Field label="mg"><input type="number" min="0" step="any" value={form.lowStockMg??20} onChange={e=>setForm(f=>({...f,lowStockMg:Number(e.target.value)}))}/></Field></div>
     <h3>Concentration presets</h3>{form.concentrationPresets.map((p,i)=><div className="preset-row" key={i}><input aria-label="Preset name" value={p.name} onChange={e=>setPreset(i,'name',e.target.value)}/><input aria-label="Preset concentration mg per mL" type="number" min="0.001" step="any" value={p.mgMl} onChange={e=>setPreset(i,'mgMl',Number(e.target.value))}/><span>mg/mL</span><IconButton title="Remove preset" danger onClick={()=>setForm(f=>({...f,concentrationPresets:f.concentrationPresets.filter((_,j)=>j!==i)}))}><Trash2 size={15}/></IconButton></div>)}<button className="secondary-button" onClick={()=>setForm(f=>({...f,concentrationPresets:[...f.concentrationPresets,{name:`Custom preset ${f.concentrationPresets.length+1}`,mgMl:1}]}))}><Plus size={15}/> Add preset</button>
     <button className="primary-button wide-button" onClick={()=>{setState(s=>({...s,settings:{...s.settings,...form}}));setNotice('Settings saved.');}}>Save settings</button></div></section>

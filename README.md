@@ -4,7 +4,9 @@ A local-first React dashboard for reviewing user-entered injection history, spre
 
 ## Features
 
-- Data Review dashboard with current modeled values, date slider, trend chart, selected-day details, configurable next-date intervals, and quick entry.
+- Data Review dashboard with a trend chart (1M / 3M / 6M / 1Y / All / custom date range, tap or drag to pick a day), per-compound modeled values, next-date intervals, and quick entry.
+- Custom compounds (Settings → Compounds) with their own half-life and interval, charted automatically.
+- Calculator tab: vial mg + liquid mL + amount to draw → mL and syringe units (U-100 or U-40). Arithmetic only.
 - Injection history with search, filtering, editing, deletion, CSV export, and CSV/XLSX import.
 - Supply batch tracking with stock thresholds, optional expiration dates, and an inventory ledger.
 - Prepared-vial records with concentration arithmetic, user-configurable concentration presets, source-batch traceability, and remaining-quantity tracking.

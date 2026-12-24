@@ -6,7 +6,7 @@ export const DEFAULT_FORMULAS = {
 export function wholeDaysBetween(startDate, endDate) {
   const start = new Date(`${startDate}T00:00:00`);
   const end = new Date(`${endDate}T00:00:00`);
-  return Math.floor((end.getTime() - start.getTime()) / 86400000);
+  return Math.round((end.getTime() - start.getTime()) / 86400000);
 }
 
 export function calculateLevel(injections, compound, targetDate, formulas = DEFAULT_FORMULAS) {
